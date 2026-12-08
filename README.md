@@ -71,7 +71,40 @@ args = ["-y", "github:gitsambhal/dbeaver-mysql-mcp#v0.1.0"]
 
 ## Environment variables
 
-Set them in the `env` field of the client settings.
+All variables are optional. Pass them to the server in the MCP settings of your client. The examples below set `DBEAVER_MCP_READONLY_PATTERN` and `DBEAVER_MCP_EXTRA_PATH`. Use the same method for the other variables.
+
+Claude Code. Add one `-e` flag for each variable:
+
+```bash
+claude mcp add dbeaver-mysql -e DBEAVER_MCP_READONLY_PATTERN="prod|live" -e DBEAVER_MCP_EXTRA_PATH=/opt/homebrew/bin -- npx -y github:gitsambhal/dbeaver-mysql-mcp#v0.1.0
+```
+
+Cursor, Claude Desktop, Gemini CLI and other JSON clients. Add an `env` object next to `args`:
+
+```json
+{
+  "mcpServers": {
+    "dbeaver-mysql": {
+      "command": "npx",
+      "args": ["-y", "github:gitsambhal/dbeaver-mysql-mcp#v0.1.0"],
+      "env": {
+        "DBEAVER_MCP_READONLY_PATTERN": "prod|live",
+        "DBEAVER_MCP_EXTRA_PATH": "/opt/homebrew/bin"
+      }
+    }
+  }
+}
+```
+
+Codex CLI. Add an `env` table in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.dbeaver-mysql.env]
+DBEAVER_MCP_READONLY_PATTERN = "prod|live"
+DBEAVER_MCP_EXTRA_PATH = "/opt/homebrew/bin"
+```
+
+Variables:
 
 - `DBEAVER_WORKSPACE`: a different DBeaver workspace folder.
 - `QUERY_TIMEOUT_MS`: the time limit for `query` (default 30000).
