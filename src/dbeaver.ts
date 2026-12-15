@@ -66,6 +66,12 @@ function readFileIfSet(path: unknown): Buffer | undefined {
   return readFileSync(path);
 }
 
+/** Files that hold the saved connections. The server reloads when one of them changes. */
+export function connectionFiles(): string[] {
+  const dir = configDir();
+  return [join(dir, "data-sources.json"), join(dir, "credentials-config.json")];
+}
+
 export function loadConnections(): DbeaverConnection[] {
   const dir = configDir();
   const sources = JSON.parse(readFileSync(join(dir, "data-sources.json"), "utf8"));

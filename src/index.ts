@@ -5,7 +5,9 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import mysql from "mysql2/promise";
 import { z } from "zod";
-import { loadConnections, type DbeaverConnection } from "./dbeaver.js";
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
+import { connectionFiles, loadConnections, type DbeaverConnection } from "./dbeaver.js";
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 5000;
@@ -18,10 +20,53 @@ function isReadOnly(conn: DbeaverConnection): boolean {
 }
 
 const execFileAsync = promisify(execFile);
-const connections = loadConnections();
 const pools = new Map<string, Promise<mysql.Pool>>();
+const poolPrints = new Map<string, string>();
+
+// The connection list reloads when DBeaver saves its config files, so a restart is not needed.
+let connections: DbeaverConnection[] = loadConnections();
+let filesSignature = readSignature();
+
+function readSignature(): string {
+  return connectionFiles()
+    .map((f) => {
+      try {
+        const s = statSync(f);
+        return `${s.mtimeMs}:${s.size}`;
+      } catch {
+        return "missing";
+      }
+    })
+    .join("|");
+}
+
+function printOf(conn: DbeaverConnection): string {
+  return createHash("sha256").update(JSON.stringify(conn)).digest("hex");
+}
+
+function getConnections(): DbeaverConnection[] {
+  const signature = readSignature();
+  if (signature === filesSignature) return connections;
+  try {
+    connections = loadConnections();
+    filesSignature = signature;
+    // Close the pools of connections that DBeaver removed.
+    const ids = new Set(connections.map((c) => c.id));
+    for (const [id, pool] of pools) {
+      if (ids.has(id)) continue;
+      pools.delete(id);
+      poolPrints.delete(id);
+      tokenTimes.delete(id);
+      pool.then((p) => p.end()).catch(() => {});
+    }
+  } catch {
+    // DBeaver may be mid-write. Keep the old list and try again on the next call.
+  }
+  return connections;
+}
 
 function findConnection(ref: string): DbeaverConnection {
+  const connections = getConnections();
   const needle = ref.trim().toLowerCase();
   const exact = connections.find((c) => c.id.toLowerCase() === needle || c.name.toLowerCase() === needle);
   if (exact) return exact;
@@ -76,12 +121,15 @@ async function createPool(conn: DbeaverConnection): Promise<mysql.Pool> {
 // Callers share one pending promise, so parallel calls run the password command once.
 function getPool(conn: DbeaverConnection): Promise<mysql.Pool> {
   const existing = pools.get(conn.id);
+  const print = printOf(conn);
+  const changed = poolPrints.get(conn.id) !== print;
   const tokenAge = Date.now() - (tokenTimes.get(conn.id) ?? 0);
-  if (existing && (!conn.passwordCommand || tokenAge < TOKEN_TTL_MS)) return existing;
+  if (existing && !changed && (!conn.passwordCommand || tokenAge < TOKEN_TTL_MS)) return existing;
 
   if (existing) existing.then((p) => p.end()).catch(() => {});
   const pending = createPool(conn);
   pools.set(conn.id, pending);
+  poolPrints.set(conn.id, print);
   tokenTimes.set(conn.id, Date.now());
   pending.catch(() => {
     if (pools.get(conn.id) === pending) pools.delete(conn.id);
@@ -159,7 +207,7 @@ async function runRead(connRef: string, sql: string, database: string | undefine
   }
 }
 
-const server = new McpServer({ name: "dbeaver-mysql", version: "0.1.0" });
+const server = new McpServer({ name: "dbeaver-mysql", version: "0.2.0" });
 
 const connectionArg = z
   .string()
@@ -173,7 +221,7 @@ server.registerTool(
   },
   async () =>
     ok(
-      connections.map((c) => ({
+      getConnections().map((c) => ({
         id: c.id,
         name: c.name,
         host: `${c.host}:${c.port}`,

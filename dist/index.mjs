@@ -57742,6 +57742,8 @@ var StdioServerTransport = class {
 var import_promise2 = __toESM(require_promise(), 1);
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 
 // src/dbeaver.ts
 import { createDecipheriv } from "node:crypto";
@@ -57776,6 +57778,10 @@ function readCredentials(dir) {
 function readFileIfSet(path) {
   if (typeof path !== "string" || path === "" || !existsSync(path)) return void 0;
   return readFileSync(path);
+}
+function connectionFiles() {
+  const dir = configDir();
+  return [join(dir, "data-sources.json"), join(dir, "credentials-config.json")];
 }
 function loadConnections() {
   const dir = configDir();
@@ -57824,15 +57830,50 @@ function isReadOnly(conn) {
   return READ_ONLY_PATTERN.test(conn.name) || READ_ONLY_PATTERN.test(conn.host);
 }
 var execFileAsync = promisify(execFile);
-var connections = loadConnections();
 var pools = /* @__PURE__ */ new Map();
+var poolPrints = /* @__PURE__ */ new Map();
+var connections = loadConnections();
+var filesSignature = readSignature();
+function readSignature() {
+  return connectionFiles().map((f) => {
+    try {
+      const s = statSync(f);
+      return `${s.mtimeMs}:${s.size}`;
+    } catch {
+      return "missing";
+    }
+  }).join("|");
+}
+function printOf(conn) {
+  return createHash("sha256").update(JSON.stringify(conn)).digest("hex");
+}
+function getConnections() {
+  const signature = readSignature();
+  if (signature === filesSignature) return connections;
+  try {
+    connections = loadConnections();
+    filesSignature = signature;
+    const ids = new Set(connections.map((c) => c.id));
+    for (const [id, pool] of pools) {
+      if (ids.has(id)) continue;
+      pools.delete(id);
+      poolPrints.delete(id);
+      tokenTimes.delete(id);
+      pool.then((p) => p.end()).catch(() => {
+      });
+    }
+  } catch {
+  }
+  return connections;
+}
 function findConnection(ref) {
+  const connections2 = getConnections();
   const needle = ref.trim().toLowerCase();
-  const exact = connections.find((c) => c.id.toLowerCase() === needle || c.name.toLowerCase() === needle);
+  const exact = connections2.find((c) => c.id.toLowerCase() === needle || c.name.toLowerCase() === needle);
   if (exact) return exact;
-  const partial2 = connections.filter((c) => c.name.toLowerCase().includes(needle));
+  const partial2 = connections2.filter((c) => c.name.toLowerCase().includes(needle));
   if (partial2.length === 1) return partial2[0];
-  const names = connections.map((c) => c.name).join(", ");
+  const names = connections2.map((c) => c.name).join(", ");
   if (partial2.length > 1) {
     throw new Error(`"${ref}" matches more than one connection: ${partial2.map((c) => c.name).join(", ")}`);
   }
@@ -57876,12 +57917,15 @@ async function createPool(conn) {
 }
 function getPool(conn) {
   const existing = pools.get(conn.id);
+  const print = printOf(conn);
+  const changed = poolPrints.get(conn.id) !== print;
   const tokenAge = Date.now() - (tokenTimes.get(conn.id) ?? 0);
-  if (existing && (!conn.passwordCommand || tokenAge < TOKEN_TTL_MS)) return existing;
+  if (existing && !changed && (!conn.passwordCommand || tokenAge < TOKEN_TTL_MS)) return existing;
   if (existing) existing.then((p) => p.end()).catch(() => {
   });
   const pending = createPool(conn);
   pools.set(conn.id, pending);
+  poolPrints.set(conn.id, print);
   tokenTimes.set(conn.id, Date.now());
   pending.catch(() => {
     if (pools.get(conn.id) === pending) pools.delete(conn.id);
@@ -57952,7 +57996,7 @@ async function runRead(connRef, sql, database, limit) {
     }
   }
 }
-var server = new McpServer({ name: "dbeaver-mysql", version: "0.1.0" });
+var server = new McpServer({ name: "dbeaver-mysql", version: "0.2.0" });
 var connectionArg = external_exports.string().describe('Connection ID or name from list_connections. A unique part of the name also works, for example "UAT".');
 server.registerTool(
   "list_connections",
@@ -57961,7 +58005,7 @@ server.registerTool(
     inputSchema: {}
   },
   async () => ok(
-    connections.map((c) => ({
+    getConnections().map((c) => ({
       id: c.id,
       name: c.name,
       host: `${c.host}:${c.port}`,

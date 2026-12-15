@@ -1,6 +1,6 @@
 {
   "name": "dbeaver-mysql-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server that uses the MySQL connections saved in DBeaver.",
   "license": "MIT",
   "author": "Suhail Akhtar <sambhal@outlook.com>",
